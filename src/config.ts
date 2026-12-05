@@ -14,6 +14,8 @@ export interface Config {
     commonUrl: string;
     warehouseName: string;
     warehouseId: number | null;
+    /** Minimal pause between requests to the same host: sandbox allows 1 request/sec. */
+    requestIntervalMs: number;
   };
   stocksFile: string;
   pollIntervalSec: number;
@@ -125,6 +127,7 @@ export const loadConfig = (env: Env = process.env): Config => {
       commonUrl: reader.url('WB_COMMON_URL', 'https://common-api.essentq.ru'),
       warehouseName: reader.string('WB_WAREHOUSE_NAME', 'Основной склад'),
       warehouseId: reader.optionalInt('WB_WAREHOUSE_ID', 1),
+      requestIntervalMs: reader.int('WB_REQUEST_INTERVAL_MS', 1100, 0, 60_000),
     },
     stocksFile: reader.string('STOCKS_FILE', './data/stocks.csv'),
     pollIntervalSec: reader.int('POLL_INTERVAL_SEC', 60, 10),
