@@ -14,7 +14,7 @@ const SAMPLE_CSV = process.env.EXPLORE_CSV ?? 'stocks.csv';
 
 const main = async (): Promise<void> => {
   const config = loadConfig();
-  const logger = createFileLogger('logs/explore.log');
+  const logger = createFileLogger('logs/explore.log', { maxBytes: config.logMaxBytes, maxFiles: config.logMaxFiles });
   const http = createHttpClient({ ...config.wb, logger, maxRetries: config.maxRetries, logFullRequestBody: false });
   const catalog = createCatalogApi(http, { common: config.wb.commonUrl, marketplace: config.wb.marketplaceUrl, content: config.wb.contentUrl });
 

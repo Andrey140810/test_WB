@@ -105,6 +105,11 @@ export const createSyncService = (deps: SyncDeps, options: SyncOptions): SyncSer
       return ['ok', `Все ${alreadyActual.length} позиций на WB уже совпадают с файлом`];
     }
 
+    // Audit trail: request bodies are shortened in the log, this keeps every change "was → now"
+    logger.info('stocks.sending', {
+      dryRun: config.dryRun,
+      items: toSend.map((s) => ({ chrtId: s.chrtId, barcodes: s.barcodes, was: current.get(s.chrtId) ?? null, now: s.amount })),
+    });
     const results = await stocksApi.update(warehouse.id, toSend);
     report.counts.sent = toSend.length;
     if (config.dryRun) return ['dry_run', `DRY_RUN: отправили бы ${toSend.length} позиций, в WB ничего не записано`];

@@ -1,5 +1,6 @@
 const WB_MAX_BATCH_SIZE = 1000;
 const MAX_PORT = 65_535;
+const BYTES_IN_MB = 1024 * 1024;
 
 export interface TelegramAlertConfig {
   botToken: string;
@@ -29,6 +30,8 @@ export interface Config {
   statusPort: number;
   statusFile: string;
   logFile: string;
+  logMaxBytes: number;
+  logMaxFiles: number;
   logFullRequestBody: boolean;
   dryRun: boolean;
 }
@@ -143,6 +146,8 @@ export const loadConfig = (env: Env = process.env): Config => {
     statusPort: reader.int('STATUS_PORT', 8080, 1, MAX_PORT),
     statusFile: reader.string('STATUS_FILE', './status/last-pass.json'),
     logFile: reader.string('LOG_FILE', './logs/service.log'),
+    logMaxBytes: reader.int('LOG_MAX_SIZE_MB', 10, 1, 1024) * BYTES_IN_MB,
+    logMaxFiles: reader.int('LOG_MAX_FILES', 5, 0, 100),
     logFullRequestBody: reader.bool('LOG_FULL_REQUEST_BODY', false),
     dryRun: reader.bool('DRY_RUN', false),
   };

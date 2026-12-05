@@ -25,7 +25,7 @@ const main = async (): Promise<number> => {
   });
 
   const config = loadConfig();
-  const logger = createFileLogger(config.logFile);
+  const logger = createFileLogger(config.logFile, { maxBytes: config.logMaxBytes, maxFiles: config.logMaxFiles });
   logger.info('service.start', {
     mode: args.page ? 'page' : args.once ? 'once' : 'loop',
     dryRun: config.dryRun,
