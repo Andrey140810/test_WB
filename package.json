@@ -1,0 +1,12 @@
+{
+  "name": "wb-stocks-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "explore": "node --env-file=.env scripts/explore.ts"
+  }
+}
