@@ -1,6 +1,7 @@
 // Read-only reconnaissance of the WB sandbox API (stage 1).
 // Never sends write requests: only GET and read-only POSTs (cards/list, stocks read).
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { loadConfig } from '../src/config.ts';
 
 const OUT_DIR = 'docs/explore';
 const CARDS_PAGE_LIMIT = 100;
@@ -46,14 +47,14 @@ interface CallLog {
 }
 
 const readEnv = (): Env => {
-  const token = process.env.WB_TOKEN;
-  if (!token) throw new Error('WB_TOKEN is not set (.env)');
+  const { wb } = loadConfig();
   return {
-    token,
-    common: process.env.WB_COMMON_URL ?? '',
-    marketplace: process.env.WB_MARKETPLACE_URL ?? '',
-    content: process.env.WB_CONTENT_URL ?? '',
-    warehouseName: process.env.WB_WAREHOUSE_NAME ?? 'Основной склад',
+    token: wb.token,
+    common: wb.commonUrl,
+    marketplace: wb.marketplaceUrl,
+    content: wb.contentUrl,
+    warehouseName: wb.warehouseName,
+    // Exploration compares the API with the sample export from the task, not the exchange folder
     stocksFile: process.env.EXPLORE_CSV ?? 'stocks.csv',
   };
 };

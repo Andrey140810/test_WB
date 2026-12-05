@@ -7,6 +7,13 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "explore": "node --env-file=.env scripts/explore.ts"
+    "start": "node --env-file-if-exists=.env src/index.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc",
+    "explore": "node --env-file-if-exists=.env scripts/explore.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
   }
 }
