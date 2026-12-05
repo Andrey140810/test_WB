@@ -6,3 +6,7 @@ status/
 *.zip
 .DS_Store
 docs/explore/
+
+# AI session exports: sent to the bot as separate files, not part of the repo
+ai-sessions/
+/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.txt
