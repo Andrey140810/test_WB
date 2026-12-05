@@ -1,8 +1,11 @@
+import { once } from 'node:events';
+import type { Server } from 'node:http';
 import { parseArgs } from 'node:util';
 import { createAlerter, createTelegramNotify } from './alert.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { createFileLogger, maskSecret } from './logger.ts';
 import { runEvery } from './scheduler.ts';
+import { createStatusServer } from './server.ts';
 import type { PassOutcome } from './status.ts';
 import { createSyncService } from './sync.ts';
 import { createCatalogApi } from './wb/catalog.ts';
@@ -16,6 +19,7 @@ const main = async (): Promise<number> => {
   const { values: args } = parseArgs({
     options: {
       once: { type: 'boolean', default: false },
+      page: { type: 'boolean', default: false },
       confirm: { type: 'boolean', default: process.env.CONFIRM === '1' },
     },
   });
@@ -23,7 +27,7 @@ const main = async (): Promise<number> => {
   const config = loadConfig();
   const logger = createFileLogger(config.logFile);
   logger.info('service.start', {
-    mode: args.once ? 'once' : 'loop',
+    mode: args.page ? 'page' : args.once ? 'once' : 'loop',
     dryRun: config.dryRun,
     confirmed: args.confirm,
     token: maskSecret(config.wb.token),
@@ -31,6 +35,35 @@ const main = async (): Promise<number> => {
     contentUrl: config.wb.contentUrl,
     stocksFile: config.stocksFile,
   });
+
+  const startStatusServer = (onError: () => void): Server => {
+    const server = createStatusServer({ statusFile: config.statusFile, stocksFile: config.stocksFile, staleAfterMin: config.staleAfterMin, logger });
+    // A busy port must not stop stock sync: the page is secondary
+    server.on('error', (err) => {
+      logger.error('status_page.listen_failed', { error: err.message, port: config.statusPort });
+      onError();
+    });
+    server.listen(config.statusPort, config.statusHost, () => {
+      logger.info('status_page.listening', { url: `http://${config.statusHost}:${config.statusPort}/` });
+    });
+    return server;
+  };
+
+  const controller = new AbortController();
+  const stop = (signal: string): void => {
+    if (controller.signal.aborted) return;
+    logger.info('service.stop', { signal });
+    controller.abort();
+  };
+
+  if (args.page) {
+    const server = startStatusServer(() => stop('listen_failed'));
+    process.once('SIGINT', () => stop('SIGINT'));
+    process.once('SIGTERM', () => stop('SIGTERM'));
+    await once(controller.signal, 'abort');
+    server.close();
+    return 0;
+  }
 
   const http = createHttpClient({
     token: config.wb.token,
@@ -60,11 +93,7 @@ const main = async (): Promise<number> => {
     return SUCCESS_OUTCOMES.has(report.outcome) ? 0 : 1;
   }
 
-  const controller = new AbortController();
-  const stop = (signal: string): void => {
-    logger.info('service.stop', { signal });
-    controller.abort();
-  };
+  const server = startStatusServer(() => {});
   process.once('SIGINT', () => stop('SIGINT'));
   process.once('SIGTERM', () => stop('SIGTERM'));
 
@@ -72,6 +101,7 @@ const main = async (): Promise<number> => {
   await runEvery(config.pollIntervalSec * MS_IN_SEC, async () => {
     await sync.runPass();
   }, controller.signal);
+  server.close();
   return 0;
 };
 

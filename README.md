@@ -12,7 +12,10 @@
 cp .env.example .env   # вписать WB_TOKEN
 npm start              # цикл раз в POLL_INTERVAL_SEC
 npm start -- --once    # один проход (для «Проверки»), код выхода 0 — успех
+npm run page           # только страница статуса по результату последнего прохода
 ```
+
+Страница статуса: http://127.0.0.1:8080/ (в режиме цикла и в `npm run page`), JSON — `/status.json`.
 
 Разработка:
 
