@@ -10,6 +10,7 @@
   - 30 размеров с двумя баркодами: владелец ответил «складывай» (decisions.md п. 12).
   - 120 баркодов из CSV нет на WB.
 - Этап 2 (каркас) закрыт: `src/config.ts` (валидация .env, все ошибки разом), `src/logger.ts` (JSON-строки, `maskSecret`), `src/scheduler.ts` (цикл без наложения проходов), `src/index.ts` (`--once`, `--confirm`/`CONFIRM=1`, SIGINT/SIGTERM), `src/sync.ts` — заглушка `runPass`. Тесты на `node:test`, 11 шт. `npm test`, `npm run typecheck`.
+- Этап 3 (парсер CSV) закрыт: `src/csv.ts` — `parseStocksCsv(content)` → `items`, `errors` (строка, текст, код причины), `duplicates`, `rejectedBarcodes`; негодный файл целиком → `CsvFormatError`. На примере: 3029 годных баркодов, 7 строк в ошибках, 2 схлопнутых дубля. Правила — decisions.md п. 4, 4а. Тестов всего 24.
 - Снимок остатков до записей: `docs/explore/stocks-before.json` (в `.gitignore`, пересоздаётся `npm run explore`).
 - git: remote `origin` = github.com/Andrey140810/test_WB, ветка `main`, первый коммит запушен.
 - Окружение: Node v24, TypeScript запускается нативно (`node file.ts`), runtime-зависимостей нет; dev: `typescript@7.0.2`, `@types/node@24.19.4`.
@@ -17,7 +18,7 @@
 ## Открытые задачи
 
 - Ждём ответа владельца про 120 баркодов, которых нет на WB (по умолчанию — показываем в ошибках).
-- Этап 3: парсер CSV (`src/csv.ts`) + тесты на кривых строках из `stocks.csv`.
+- Этап 4: клиент WB (`src/wb.ts`): маскировка токена, 429 по `x-ratelimit-retry`, повторы 5xx, защита от записи не на «Основной склад».
 - Метод записи `PUT /api/v3/stocks/{id}` ещё не вызывали — проверить на 1–2 товарах на этапе 8 и вернуть значения из снимка.
 - Решить, нужно ли подтверждение `--confirm` при массовом обнулении.
 - Срок сдачи: 08.12.2026 21:21 MSK.
