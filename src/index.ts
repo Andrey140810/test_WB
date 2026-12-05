@@ -1,11 +1,16 @@
 import { parseArgs } from 'node:util';
+import { createAlerter, createTelegramNotify } from './alert.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { createFileLogger, maskSecret } from './logger.ts';
 import { runEvery } from './scheduler.ts';
-import { runPass, type PassResult } from './sync.ts';
+import type { PassOutcome } from './status.ts';
+import { createSyncService } from './sync.ts';
+import { createCatalogApi } from './wb/catalog.ts';
+import { createHttpClient } from './wb/http.ts';
+import { createStocksApi } from './wb/stocks.ts';
 
 const MS_IN_SEC = 1000;
-const SUCCESS_OUTCOMES: ReadonlySet<PassResult['outcome']> = new Set(['ok', 'skipped']);
+const SUCCESS_OUTCOMES: ReadonlySet<PassOutcome> = new Set(['ok', 'unchanged', 'dry_run']);
 
 const main = async (): Promise<number> => {
   const { values: args } = parseArgs({
@@ -20,18 +25,39 @@ const main = async (): Promise<number> => {
   logger.info('service.start', {
     mode: args.once ? 'once' : 'loop',
     dryRun: config.dryRun,
+    confirmed: args.confirm,
     token: maskSecret(config.wb.token),
     marketplaceUrl: config.wb.marketplaceUrl,
     contentUrl: config.wb.contentUrl,
     stocksFile: config.stocksFile,
   });
 
-  const deps = { config, logger };
-  const options = { confirmed: args.confirm };
+  const http = createHttpClient({
+    token: config.wb.token,
+    logger,
+    maxRetries: config.maxRetries,
+    requestIntervalMs: config.wb.requestIntervalMs,
+    logFullRequestBody: config.logFullRequestBody,
+  });
+  const sync = createSyncService({
+    config,
+    logger,
+    catalog: createCatalogApi(http, { common: config.wb.commonUrl, marketplace: config.wb.marketplaceUrl, content: config.wb.contentUrl }),
+    createStocksApi: (warehouse) => createStocksApi({
+      http,
+      logger,
+      marketplaceUrl: config.wb.marketplaceUrl,
+      warehouse,
+      batchSize: config.batchSize,
+      dryRun: config.dryRun,
+    }),
+    alerter: createAlerter(logger, config.alertTelegram ? createTelegramNotify(config.alertTelegram) : null),
+  }, { confirmed: args.confirm });
 
   if (args.once) {
-    const result = await runPass(deps, options);
-    return SUCCESS_OUTCOMES.has(result.outcome) ? 0 : 1;
+    const report = await sync.runPass();
+    process.stdout.write(`${report.outcome}: ${report.message}\n`);
+    return SUCCESS_OUTCOMES.has(report.outcome) ? 0 : 1;
   }
 
   const controller = new AbortController();
@@ -42,12 +68,9 @@ const main = async (): Promise<number> => {
   process.once('SIGINT', () => stop('SIGINT'));
   process.once('SIGTERM', () => stop('SIGTERM'));
 
+  // runPass never throws: every failure becomes a "failed" report
   await runEvery(config.pollIntervalSec * MS_IN_SEC, async () => {
-    try {
-      await runPass(deps, options);
-    } catch (err) {
-      logger.error('pass.crashed', { error: err instanceof Error ? err.stack : String(err) });
-    }
+    await sync.runPass();
   }, controller.signal);
   return 0;
 };

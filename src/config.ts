@@ -23,6 +23,8 @@ export interface Config {
   alertTelegram: TelegramAlertConfig | null;
   batchSize: number;
   maxRetries: number;
+  /** Max share (%) of in-stock items a pass may zero without --confirm. 0 disables the guard. */
+  zeroGuardPercent: number;
   statusPort: number;
   statusFile: string;
   logFile: string;
@@ -135,6 +137,7 @@ export const loadConfig = (env: Env = process.env): Config => {
     alertTelegram: readTelegram(reader),
     batchSize: reader.int('BATCH_SIZE', WB_MAX_BATCH_SIZE, 1, WB_MAX_BATCH_SIZE),
     maxRetries: reader.int('MAX_RETRIES', 3, 0, 10),
+    zeroGuardPercent: reader.int('ZERO_GUARD_PERCENT', 30, 0, 100),
     statusPort: reader.int('STATUS_PORT', 8080, 1, MAX_PORT),
     statusFile: reader.string('STATUS_FILE', './status/last-pass.json'),
     logFile: reader.string('LOG_FILE', './logs/service.log'),
