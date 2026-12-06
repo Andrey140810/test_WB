@@ -34,7 +34,7 @@ export interface SyncReport {
   finishedAt: string;
   dryRun: boolean;
   file: FileInfo;
-  warehouse: Warehouse | null;
+  warehouses: Warehouse[];
   counts: PassCounts;
   rowErrors: RowError[];
   problems: ItemProblem[];
@@ -43,6 +43,8 @@ export interface SyncReport {
 export interface StatusSnapshot {
   lastCheck: Pick<SyncReport, 'outcome' | 'message' | 'startedAt' | 'finishedAt' | 'file'>;
   lastSync: SyncReport | null;
+  /** Hash of the last fully synced file. Persisted so a restart does not resend it over WB-side order decrements. */
+  lastSyncedHash?: string | null;
 }
 
 export const EMPTY_COUNTS: PassCounts = { fileRows: 0, rowErrors: 0, sizesPlanned: 0, alreadyActual: 0, sent: 0, applied: 0, problems: 0 };
@@ -51,11 +53,12 @@ const SYNC_OUTCOMES: ReadonlySet<PassOutcome> = new Set(['ok', 'partial', 'faile
 
 export const isSyncAttempt = (outcome: PassOutcome): boolean => SYNC_OUTCOMES.has(outcome);
 
-export const mergeIntoSnapshot = (previous: StatusSnapshot | null, report: SyncReport): StatusSnapshot => {
+export const mergeIntoSnapshot = (previous: StatusSnapshot | null, report: SyncReport, lastSyncedHash: string | null): StatusSnapshot => {
   const { outcome, message, startedAt, finishedAt, file } = report;
   return {
     lastCheck: { outcome, message, startedAt, finishedAt, file },
     lastSync: isSyncAttempt(outcome) ? report : (previous?.lastSync ?? null),
+    lastSyncedHash,
   };
 };
 

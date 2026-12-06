@@ -2,9 +2,13 @@ const BOM = '﻿';
 const SUPPORTED_DELIMITERS = [';', ',', '\t'] as const;
 const BARCODE_HEADERS = ['баркод', 'штрихкод', 'barcode', 'sku'];
 const AMOUNT_HEADERS = ['остаток', 'количество', 'amount', 'stock', 'quantity', 'qty'];
+const WAREHOUSE_HEADERS = ['склад', 'warehouse'];
+/** Label used when the file has no warehouse column (single-warehouse export). */
+export const DEFAULT_WAREHOUSE_LABEL = '';
 
 export type RowErrorReason =
   | 'wrong_column_count'
+  | 'empty_warehouse'
   | 'invalid_barcode'
   | 'empty_amount'
   | 'negative_amount'
@@ -19,23 +23,31 @@ export interface RowError {
   raw: string;
   /** Null when the barcode itself could not be read. */
   barcode: string | null;
+  /** Warehouse label from the file; DEFAULT_WAREHOUSE_LABEL when the file has no warehouse column. */
+  warehouse: string;
   reason: RowErrorReason;
 }
 
 export interface CollapsedDuplicate {
+  warehouse: string;
   barcode: string;
   amount: number;
   lines: number[];
 }
 
-export interface ParsedStocks {
+export interface WarehouseStocks {
   /** Barcode → amount, only for barcodes that are safe to send. */
   items: Map<string, number>;
+  /** Barcodes that must not be touched on WB because some of their lines are invalid or conflicting. */
+  rejectedBarcodes: Set<string>;
+}
+
+export interface ParsedStocks {
+  /** Warehouse label from the file → its stocks. Duplicates and conflicts are judged per warehouse. */
+  byWarehouse: Map<string, WarehouseStocks>;
   errors: RowError[];
   /** Same barcode with the same amount on several lines: sent once, reported as a warning. */
   duplicates: CollapsedDuplicate[];
-  /** Barcodes that must not be touched on WB because some of their lines are invalid or conflicting. */
-  rejectedBarcodes: Set<string>;
   dataRows: number;
 }
 
@@ -49,6 +61,7 @@ export class CsvFormatError extends Error {
 
 interface ValidRow {
   line: number;
+  warehouse: string;
   barcode: string;
   amount: number;
 }
@@ -77,26 +90,38 @@ const amountError = (value: string): RowErrorReason | null => {
   return null;
 };
 
-const parseRow = (raw: string, line: number, delimiter: string, barcodeCol: number, amountCol: number, columnCount: number): RowParse => {
-  const fields = raw.split(delimiter).map(unquote);
-  const barcodeField = fields[barcodeCol] ?? '';
-  const barcode = /^\d+$/.test(barcodeField) ? barcodeField : null;
-  const fail = (reason: RowErrorReason): RowParse => ({ ok: false, error: { line, raw, barcode, reason } });
+interface Columns {
+  barcode: number;
+  amount: number;
+  warehouse: number | null;
+  count: number;
+}
 
-  if (fields.length !== columnCount) return fail('wrong_column_count');
+const parseRow = (raw: string, line: number, delimiter: string, cols: Columns): RowParse => {
+  const fields = raw.split(delimiter).map(unquote);
+  const barcodeField = fields[cols.barcode] ?? '';
+  const barcode = /^\d+$/.test(barcodeField) ? barcodeField : null;
+  const warehouse = cols.warehouse === null ? DEFAULT_WAREHOUSE_LABEL : (fields[cols.warehouse] ?? '');
+  const fail = (reason: RowErrorReason): RowParse => ({ ok: false, error: { line, raw, barcode, warehouse, reason } });
+
+  if (fields.length !== cols.count) return fail('wrong_column_count');
+  if (cols.warehouse !== null && warehouse === '') return fail('empty_warehouse');
   if (barcode === null) return fail('invalid_barcode');
-  const amountField = fields[amountCol] ?? '';
+  const amountField = fields[cols.amount] ?? '';
   const reason = amountError(amountField);
   if (reason) return fail(reason);
-  return { ok: true, row: { line, barcode, amount: Number(amountField) } };
+  return { ok: true, row: { line, warehouse, barcode, amount: Number(amountField) } };
 };
 
-const groupByBarcode = (rows: ValidRow[]): Map<string, ValidRow[]> => {
+const keyOf = (warehouse: string, barcode: string): string => `${warehouse}\u0000${barcode}`;
+
+const groupByKey = (rows: ValidRow[]): Map<string, ValidRow[]> => {
   const groups = new Map<string, ValidRow[]>();
   for (const row of rows) {
-    const group = groups.get(row.barcode);
+    const key = keyOf(row.warehouse, row.barcode);
+    const group = groups.get(key);
     if (group) group.push(row);
-    else groups.set(row.barcode, [row]);
+    else groups.set(key, [row]);
   }
   return groups;
 };
@@ -112,8 +137,13 @@ export const parseStocksCsv = (content: string): ParsedStocks => {
 
   const delimiter = detectDelimiter(header);
   const columns = header.split(delimiter).map(unquote);
-  const barcodeCol = findColumn(columns, BARCODE_HEADERS, 'баркод');
-  const amountCol = findColumn(columns, AMOUNT_HEADERS, 'остаток');
+  const warehouseIndex = columns.findIndex((c) => WAREHOUSE_HEADERS.includes(c.toLowerCase()));
+  const cols: Columns = {
+    barcode: findColumn(columns, BARCODE_HEADERS, 'баркод'),
+    amount: findColumn(columns, AMOUNT_HEADERS, 'остаток'),
+    warehouse: warehouseIndex === -1 ? null : warehouseIndex,
+    count: columns.length,
+  };
 
   const errors: RowError[] = [];
   const validRows: ValidRow[] = [];
@@ -121,33 +151,46 @@ export const parseStocksCsv = (content: string): ParsedStocks => {
   lines.slice(1).forEach((raw, index) => {
     if (raw.trim() === '') return;
     dataRows++;
-    const parsed = parseRow(raw, index + 2, delimiter, barcodeCol, amountCol, columns.length);
+    const parsed = parseRow(raw, index + 2, delimiter, cols);
     if (parsed.ok) validRows.push(parsed.row);
     else errors.push(parsed.error);
   });
 
-  const rejectedBarcodes = new Set(errors.flatMap((e) => (e.barcode === null ? [] : [e.barcode])));
-  const items = new Map<string, number>();
+  const byWarehouse = new Map<string, WarehouseStocks>();
+  const stocksOf = (warehouse: string): WarehouseStocks => {
+    let stocks = byWarehouse.get(warehouse);
+    if (!stocks) {
+      stocks = { items: new Map(), rejectedBarcodes: new Set() };
+      byWarehouse.set(warehouse, stocks);
+    }
+    return stocks;
+  };
+  // A row with an empty warehouse cannot be attributed to any warehouse, so it rejects nothing else
+  for (const e of errors) {
+    if (e.barcode !== null && (cols.warehouse === null || e.warehouse !== '')) stocksOf(e.warehouse).rejectedBarcodes.add(e.barcode);
+  }
+
   const duplicates: CollapsedDuplicate[] = [];
   const rawByLine = new Map(lines.map((raw, i) => [i + 1, raw]));
   const rejectRows = (rows: ValidRow[], reason: RowErrorReason): void => {
-    for (const row of rows) errors.push({ line: row.line, raw: rawByLine.get(row.line) ?? '', barcode: row.barcode, reason });
+    for (const row of rows) errors.push({ line: row.line, raw: rawByLine.get(row.line) ?? '', barcode: row.barcode, warehouse: row.warehouse, reason });
   };
 
-  for (const [barcode, rows] of groupByBarcode(validRows)) {
+  for (const rows of groupByKey(validRows).values()) {
     const [first] = rows;
     if (!first) continue;
-    if (rejectedBarcodes.has(barcode)) {
+    const stocks = stocksOf(first.warehouse);
+    if (stocks.rejectedBarcodes.has(first.barcode)) {
       rejectRows(rows, 'duplicate_of_invalid');
     } else if (rows.some((r) => r.amount !== first.amount)) {
-      rejectedBarcodes.add(barcode);
+      stocks.rejectedBarcodes.add(first.barcode);
       rejectRows(rows, 'conflicting_duplicate');
     } else {
-      items.set(barcode, first.amount);
-      if (rows.length > 1) duplicates.push({ barcode, amount: first.amount, lines: rows.map((r) => r.line) });
+      stocks.items.set(first.barcode, first.amount);
+      if (rows.length > 1) duplicates.push({ warehouse: first.warehouse, barcode: first.barcode, amount: first.amount, lines: rows.map((r) => r.line) });
     }
   }
 
   errors.sort((a, b) => a.line - b.line);
-  return { items, errors, duplicates, rejectedBarcodes, dataRows };
+  return { byWarehouse, errors, duplicates, dataRows };
 };

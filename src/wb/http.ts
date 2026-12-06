@@ -8,7 +8,7 @@ const DEFAULT_RATE_LIMIT_WAIT_SEC = 1;
 const MS_IN_SEC = 1000;
 const BODY_PREVIEW_ITEMS = 5;
 
-export type HttpMethod = 'GET' | 'POST' | 'PUT';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH';
 
 export interface HttpResponse {
   status: number;

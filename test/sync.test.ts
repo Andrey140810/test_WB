@@ -118,6 +118,25 @@ describe('sync pass', () => {
     assert.equal(status.lastSync?.outcome, 'ok', 'details of the real sync are kept for the page');
   });
 
+  it('remembers the synced file across restarts: orders reduce WB stock, an old file must not undo that', async () => {
+    await writeCsv(['111;9']);
+    const first = setup({ 1: 5 });
+    await first.service.runPass();
+    const restarted = setup({ 1: 8 });
+    const report = await restarted.service.runPass();
+    assert.equal(report.outcome, 'unchanged');
+    assert.deepEqual(restarted.wb.writes, []);
+  });
+
+  it('syncs every warehouse from the file and refuses unknown ones', async () => {
+    await writeFile(csvPath, ['баркод;склад;остаток', '111;Основной;9', '111;Люберцы;4', '333;Казань;1'].join('\n'));
+    const { service, wb } = setup({ 1: 5 }, { env: { WB_WAREHOUSES: 'Основной=Основной склад;Люберцы=Склад Люберцы' } });
+    const report = await service.runPass();
+    assert.deepEqual(report.warehouses.map((w) => w.id), [843941, 517449]);
+    assert.equal(wb.writes.length, 2);
+    assert.deepEqual(report.problems.map((p) => [p.warehouse, p.reason]), [['Казань', 'unknown_warehouse']]);
+  });
+
   for (const [name, prepare] of [
     ['missing', async () => {}],
     ['older than the threshold', () => writeCsv(['111;9'], 2 * 60 * 60 * 1000)],

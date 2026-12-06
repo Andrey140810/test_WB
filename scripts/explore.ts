@@ -26,7 +26,9 @@ const main = async (): Promise<void> => {
   const stocksApi = createStocksApi({ http, logger, marketplaceUrl: config.wb.marketplaceUrl, warehouse, batchSize: config.batchSize, dryRun: true });
   const stocks = await stocksApi.read(warehouse.id, [...sizes.barcodesByChrtId.keys()]);
 
-  const csv = parseStocksCsv(await readFile(SAMPLE_CSV, 'utf8'));
+  const parsedCsv = parseStocksCsv(await readFile(SAMPLE_CSV, 'utf8'));
+  // Exploration compares barcodes only, warehouses are merged
+  const csv = { items: new Map([...parsedCsv.byWarehouse.values()].flatMap((w) => [...w.items])), rejectedBarcodes: new Set([...parsedCsv.byWarehouse.values()].flatMap((w) => [...w.rejectedBarcodes])) };
   const csvBarcodes = new Set([...csv.items.keys(), ...csv.rejectedBarcodes]);
   const csvOnly = [...csvBarcodes].filter((b) => !sizes.chrtIdByBarcode.has(b));
   const wbOnly = [...sizes.chrtIdByBarcode.keys()].filter((b) => !csvBarcodes.has(b));

@@ -1,9 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Alerter } from './alert.ts';
 import type { Config } from './config.ts';
-import { CsvFormatError, parseStocksCsv } from './csv.ts';
+import { CsvFormatError, DEFAULT_WAREHOUSE_LABEL, parseStocksCsv, type WarehouseStocks } from './csv.ts';
 import type { Logger } from './logger.ts';
-import { buildStockPlan, checkZeroing, collectBatchResults, findNotApplied, splitByCurrent } from './plan.ts';
+import { buildStockPlan, checkZeroing, collectBatchResults, findNotApplied, splitByCurrent, type ItemProblem, type PlannedStock } from './plan.ts';
 import { EMPTY_COUNTS, loadSnapshot, mergeIntoSnapshot, saveSnapshot, type PassOutcome, type SyncReport } from './status.ts';
 import { checkStocksFile } from './stocks-file.ts';
 import { resolveWarehouse, WarehouseResolveError, WbResponseError, type CatalogApi, type SizeIndex, type Warehouse } from './wb/catalog.ts';
@@ -51,18 +51,69 @@ export const createSyncService = (deps: SyncDeps, options: SyncOptions): SyncSer
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => delay(ms));
 
-  let catalogCache: { warehouse: Warehouse; index: SizeIndex; loadedAt: number } | null = null;
-  // In memory on purpose: after a restart (and in --once) the file is always sent
-  let lastSyncedHash: string | null = null;
+  let catalogCache: { warehouses: Warehouse[]; index: SizeIndex; loadedAt: number } | null = null;
+  // Persisted in the status file: a restart must not resend an old file over WB-side order decrements
+  let lastSyncedHash: string | null | undefined;
   let confirmationAvailable = options.confirmed;
 
-  const loadCatalog = async (): Promise<{ warehouse: Warehouse; index: SizeIndex }> => {
+  const loadCatalog = async (): Promise<{ warehouses: Warehouse[]; index: SizeIndex }> => {
     if (catalogCache && now() - catalogCache.loadedAt < CATALOG_TTL_MS) return catalogCache;
-    const warehouse = resolveWarehouse(await catalog.getWarehouses(), config.wb.warehouseName, config.wb.warehouseId);
+    const warehouses = await catalog.getWarehouses();
     const index = await catalog.getSizeIndex();
-    catalogCache = { warehouse, index, loadedAt: now() };
-    logger.info('catalog.loaded', { warehouse, sizes: index.barcodesByChrtId.size, barcodes: index.chrtIdByBarcode.size });
+    catalogCache = { warehouses, index, loadedAt: now() };
+    logger.info('catalog.loaded', { warehouses, sizes: index.barcodesByChrtId.size, barcodes: index.chrtIdByBarcode.size });
     return catalogCache;
+  };
+
+  /** File label → our WB warehouse. Unknown labels are never guessed. */
+  const warehouseFor = (label: string, warehouses: Warehouse[]): Warehouse | null => {
+    if (label === DEFAULT_WAREHOUSE_LABEL) return resolveWarehouse(warehouses, config.wb.warehouseName, config.wb.warehouseId);
+    const name = config.wb.warehouseMap.get(label);
+    return name ? resolveWarehouse(warehouses, name, null) : null;
+  };
+
+  interface WarehouseWork {
+    warehouse: Warehouse;
+    stocksApi: StocksApi;
+    current: Map<number, number>;
+    toSend: PlannedStock[];
+  }
+
+  const prepareWarehouse = async (label: string, stocks: WarehouseStocks, warehouses: Warehouse[], index: SizeIndex, report: SyncReport): Promise<WarehouseWork | null> => {
+    const warehouse = warehouseFor(label, warehouses);
+    if (!warehouse) {
+      report.problems.push({ warehouse: label, barcodes: [], chrtId: null, reason: 'unknown_warehouse', detail: `${stocks.items.size} баркодов; добавьте склад в WB_WAREHOUSES` });
+      return null;
+    }
+    report.warehouses.push(warehouse);
+    const plan = buildStockPlan(stocks, index);
+    report.problems.push(...plan.problems.map((p) => ({ ...p, warehouse: warehouse.name })));
+    report.counts.sizesPlanned += plan.stocks.length;
+
+    const stocksApi = deps.createStocksApi(warehouse);
+    const current = await stocksApi.read(warehouse.id, plan.stocks.map((s) => s.chrtId));
+    const { toSend, alreadyActual } = splitByCurrent(plan.stocks, current);
+    report.counts.alreadyActual += alreadyActual.length;
+    return { warehouse, stocksApi, current, toSend };
+  };
+
+  /** Sends one warehouse and verifies it. Returns problems reported by WB. */
+  const sendWarehouse = async ({ warehouse, stocksApi, current, toSend }: WarehouseWork, report: SyncReport): Promise<ItemProblem[]> => {
+    // Audit trail: request bodies are shortened in the log, this keeps every change "was → now"
+    logger.info('stocks.sending', {
+      warehouse,
+      dryRun: config.dryRun,
+      items: toSend.map((s) => ({ chrtId: s.chrtId, barcodes: s.barcodes, was: current.get(s.chrtId) ?? null, now: s.amount })),
+    });
+    const results = await stocksApi.update(warehouse.id, toSend);
+    report.counts.sent += toSend.length;
+    if (config.dryRun) return [];
+
+    const sent = collectBatchResults(results, new Map(toSend.map((s) => [s.chrtId, s])));
+    const readBack = sent.accepted.length > 0 ? await stocksApi.read(warehouse.id, sent.accepted.map((s) => s.chrtId)) : new Map<number, number>();
+    const notApplied = findNotApplied(sent.accepted, readBack);
+    report.counts.applied += sent.accepted.length - notApplied.length;
+    return [...sent.problems, ...notApplied].map((p) => ({ ...p, warehouse: warehouse.name }));
   };
 
   const execute = async (report: SyncReport): Promise<Verdict> => {
@@ -83,61 +134,44 @@ export const createSyncService = (deps: SyncDeps, options: SyncOptions): SyncSer
     report.counts.fileRows = parsed.dataRows;
     if (parsed.duplicates.length > 0) logger.warn('csv.duplicates_collapsed', { duplicates: parsed.duplicates });
 
-    const { warehouse, index } = await loadCatalog();
-    report.warehouse = warehouse;
-    const plan = buildStockPlan(parsed, index);
-    report.problems.push(...plan.problems);
-    report.counts.sizesPlanned = plan.stocks.length;
-
-    const stocksApi = deps.createStocksApi(warehouse);
-    const current = await stocksApi.read(warehouse.id, plan.stocks.map((s) => s.chrtId));
-    const { toSend, alreadyActual } = splitByCurrent(plan.stocks, current);
-    report.counts.alreadyActual = alreadyActual.length;
-
-    const zeroing = checkZeroing(toSend, current, plan.stocks.length, { maxPercent: config.zeroGuardPercent, minCount: ZEROING_MIN_COUNT });
-    if (zeroing.suspicious && !confirmationAvailable) {
-      return ['needs_confirmation', `Файл обнулил бы ${zeroing.zeroed} из ${zeroing.positiveNow} товаров, которые сейчас в наличии. `
-        + 'В WB ничего не отправлено. Если файл верный — запустите с --confirm (или CONFIRM=1)'];
+    const { warehouses, index } = await loadCatalog();
+    const work: WarehouseWork[] = [];
+    for (const [label, stocks] of parsed.byWarehouse) {
+      const prepared = await prepareWarehouse(label, stocks, warehouses, index, report);
+      if (prepared) work.push(prepared);
     }
 
-    if (toSend.length === 0) {
-      if (!config.dryRun) lastSyncedHash = file.sha256;
-      return ['ok', `Все ${alreadyActual.length} позиций на WB уже совпадают с файлом`];
+    // The guard is checked for every warehouse before anything is sent: all or nothing
+    for (const { warehouse, current, toSend } of work) {
+      const planned = toSend.length + [...current.keys()].length;
+      const zeroing = checkZeroing(toSend, current, planned, { maxPercent: config.zeroGuardPercent, minCount: ZEROING_MIN_COUNT });
+      if (zeroing.suspicious && !confirmationAvailable) {
+        return ['needs_confirmation', `Файл обнулил бы на складе «${warehouse.name}» ${zeroing.zeroed} из ${zeroing.positiveNow} товаров, которые сейчас в наличии. `
+          + 'В WB ничего не отправлено. Если файл верный — запустите с --confirm (или CONFIRM=1)'];
+      }
     }
 
-    // Audit trail: request bodies are shortened in the log, this keeps every change "was → now"
-    logger.info('stocks.sending', {
-      dryRun: config.dryRun,
-      items: toSend.map((s) => ({ chrtId: s.chrtId, barcodes: s.barcodes, was: current.get(s.chrtId) ?? null, now: s.amount })),
-    });
-    const results = await stocksApi.update(warehouse.id, toSend);
-    report.counts.sent = toSend.length;
-    if (config.dryRun) return ['dry_run', `DRY_RUN: отправили бы ${toSend.length} позиций, в WB ничего не записано`];
-    if (zeroing.suspicious) {
-      confirmationAvailable = false;
-      logger.warn('pass.confirmed_zeroing', { zeroed: zeroing.zeroed, positiveNow: zeroing.positiveNow });
-    }
+    const wbProblems: ItemProblem[] = [];
+    for (const item of work.filter((w) => w.toSend.length > 0)) wbProblems.push(...await sendWarehouse(item, report));
+    report.problems.push(...wbProblems);
+    if (confirmationAvailable && report.counts.sent > 0 && !config.dryRun) confirmationAvailable = false;
 
-    const sent = collectBatchResults(results, new Map(toSend.map((s) => [s.chrtId, s])));
-    const readBack = sent.accepted.length > 0 ? await stocksApi.read(warehouse.id, sent.accepted.map((s) => s.chrtId)) : new Map<number, number>();
-    const notApplied = findNotApplied(sent.accepted, readBack);
-    report.problems.push(...sent.problems, ...notApplied);
-    report.counts.applied = sent.accepted.length - notApplied.length;
-
-    const failedOnWb = sent.problems.length + notApplied.length;
-    if (failedOnWb === 0) {
+    if (config.dryRun) return ['dry_run', `DRY_RUN: отправили бы ${report.counts.sent} позиций, в WB ничего не записано`];
+    if (wbProblems.length === 0) {
       lastSyncedHash = file.sha256;
-      return ['ok', `Обновлено ${report.counts.applied}, уже совпадали ${alreadyActual.length}`];
+      return report.counts.sent === 0
+        ? ['ok', `Все ${report.counts.alreadyActual} позиций на WB уже совпадают с файлом`]
+        : ['ok', `Обновлено ${report.counts.applied}, уже совпадали ${report.counts.alreadyActual}`];
     }
     return [
       report.counts.applied > 0 ? 'partial' : 'failed',
-      `Обновлено ${report.counts.applied} из ${toSend.length}, на стороне WB не прошло ${failedOnWb}`,
+      `Обновлено ${report.counts.applied} из ${report.counts.sent}, на стороне WB не прошло ${wbProblems.length}`,
     ];
   };
 
   const persist = async (report: SyncReport): Promise<void> => {
     try {
-      await saveSnapshot(config.statusFile, mergeIntoSnapshot(await loadSnapshot(config.statusFile), report));
+      await saveSnapshot(config.statusFile, mergeIntoSnapshot(await loadSnapshot(config.statusFile), report, lastSyncedHash ?? null));
     } catch (err) {
       logger.error('status.save_failed', { error: err instanceof Error ? err.message : String(err) });
     }
@@ -153,13 +187,14 @@ export const createSyncService = (deps: SyncDeps, options: SyncOptions): SyncSer
         finishedAt: startedAt,
         dryRun: config.dryRun,
         file: { path: config.stocksFile, exists: false, modifiedAt: null },
-        warehouse: null,
+        warehouses: [],
         counts: { ...EMPTY_COUNTS },
         rowErrors: [],
         problems: [],
       };
 
       try {
+        if (lastSyncedHash === undefined) lastSyncedHash = (await loadSnapshot(config.statusFile))?.lastSyncedHash ?? null;
         [report.outcome, report.message] = await execute(report);
       } catch (err) {
         report.outcome = 'failed';

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.ts",
+    "marking": "node --env-file-if-exists=.env src/marking-cli.ts",
     "page": "node --env-file-if-exists=.env src/index.ts --page",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc",

@@ -13,7 +13,7 @@ const indexOf = (sizes: Record<number, string[]>): SizeIndex => {
   return index;
 };
 
-const fileOf = (...rows: string[]) => parseStocksCsv(['баркод;остаток', ...rows].join('\n'));
+const fileOf = (...rows: string[]) => parseStocksCsv(['баркод;остаток', ...rows].join('\n')).byWarehouse.get('') ?? { items: new Map<string, number>(), rejectedBarcodes: new Set<string>() };
 
 describe('buildStockPlan', () => {
   const index = indexOf({ 1: ['111'], 2: ['221', '222'], 3: ['331', '332'], 4: ['441', '442'] });

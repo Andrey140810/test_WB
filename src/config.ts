@@ -15,6 +15,8 @@ export interface Config {
     commonUrl: string;
     warehouseName: string;
     warehouseId: number | null;
+    /** File warehouse label → WB warehouse name. Empty: single-warehouse file goes to warehouseName. */
+    warehouseMap: Map<string, string>;
     /** Minimal pause between requests to the same host: sandbox allows 1 request/sec. */
     requestIntervalMs: number;
   };
@@ -112,6 +114,19 @@ class EnvReader {
   }
 }
 
+/** WB_WAREHOUSES="Основной=Основной склад;Люберцы=Склад Люберцы" */
+const readWarehouseMap = (reader: EnvReader): Map<string, string> => {
+  const raw = reader.optionalString('WB_WAREHOUSES');
+  const map = new Map<string, string>();
+  if (!raw) return map;
+  for (const pair of raw.split(';').map((p) => p.trim()).filter(Boolean)) {
+    const [label, name] = pair.split('=').map((v) => v.trim());
+    if (!label || !name) reader.problems.push(`WB_WAREHOUSES: "${pair}" must look like "label=WB warehouse name"`);
+    else map.set(label, name);
+  }
+  return map;
+};
+
 const readTelegram = (reader: EnvReader): TelegramAlertConfig | null => {
   const botToken = reader.optionalString('ALERT_TG_BOT_TOKEN');
   const chatId = reader.optionalString('ALERT_TG_CHAT_ID');
@@ -133,6 +148,7 @@ export const loadConfig = (env: Env = process.env): Config => {
       commonUrl: reader.url('WB_COMMON_URL', 'https://common-api.essentq.ru'),
       warehouseName: reader.string('WB_WAREHOUSE_NAME', 'Основной склад'),
       warehouseId: reader.optionalInt('WB_WAREHOUSE_ID', 1),
+      warehouseMap: readWarehouseMap(reader),
       requestIntervalMs: reader.int('WB_REQUEST_INTERVAL_MS', 1100, 0, 60_000),
     },
     stocksFile: reader.string('STOCKS_FILE', './data/stocks.csv'),

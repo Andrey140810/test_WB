@@ -34,6 +34,7 @@ const OUTCOMES: Record<PassOutcome, { label: string; severity: Severity }> = {
 
 const ROW_REASONS: Record<RowErrorReason, string> = {
   wrong_column_count: 'Неверное число колонок',
+  empty_warehouse: 'Не указан склад',
   invalid_barcode: 'Баркод не из цифр',
   empty_amount: 'Пустой остаток',
   negative_amount: 'Отрицательный остаток',
@@ -45,6 +46,7 @@ const ROW_REASONS: Record<RowErrorReason, string> = {
 
 const PROBLEM_REASONS: Record<ItemProblemReason, string> = {
   not_on_wb: 'Баркода нет в карточках WB',
+  unknown_warehouse: 'Склад из файла не сопоставлен со складом WB',
   size_has_invalid_line: 'У размера кривая строка по другому баркоду',
   size_incomplete: 'В файле не все баркоды размера',
   rejected_by_wb: 'WB отклонил',
@@ -104,7 +106,7 @@ const renderSync = (report: SyncReport | null): string => {
   const facts: Array<[string, string | number, boolean?]> = [
     ['Когда', `${formatTime(report.finishedAt)} МСК, ${durationSec(report)} с`],
     ['Итог', OUTCOMES[report.outcome].label],
-    ['Склад', report.warehouse ? `${report.warehouse.name} (${report.warehouse.id})` : '—'],
+    ['Склады', report.warehouses.length > 0 ? report.warehouses.map((w) => `${w.name} (${w.id})`).join(', ') : '—'],
     ['Строк в файле', counts.fileRows],
     ['Размеров к сверке', counts.sizesPlanned],
     ['Уже совпадали с WB', counts.alreadyActual],
@@ -138,10 +140,10 @@ const renderTable = (id: string, title: string, headers: string[], rows: string[
 const renderFailures = (report: SyncReport | null): string => {
   if (!report) return '';
   return [
-    renderTable('problems-title', 'Не прошло: товары', ['Баркоды', 'chrtId', 'Причина', 'Подробности'],
-      report.problems.map((p) => [p.barcodes.join(', ') || '—', p.chrtId === null ? '—' : String(p.chrtId), PROBLEM_REASONS[p.reason], p.detail ?? ''])),
-    renderTable('rows-title', 'Не прошло: строки файла (пропущены, на WB не тронуты)', ['Строка', 'Содержимое', 'Причина'],
-      report.rowErrors.map((e) => [String(e.line), e.raw, ROW_REASONS[e.reason]])),
+    renderTable('problems-title', 'Не прошло: товары', ['Склад', 'Баркоды', 'chrtId', 'Причина', 'Подробности'],
+      report.problems.map((p) => [p.warehouse ?? '—', p.barcodes.join(', ') || '—', p.chrtId === null ? '—' : String(p.chrtId), PROBLEM_REASONS[p.reason], p.detail ?? ''])),
+    renderTable('rows-title', 'Не прошло: строки файла (пропущены, на WB не тронуты)', ['Строка', 'Склад', 'Содержимое', 'Причина'],
+      report.rowErrors.map((e) => [String(e.line), e.warehouse || '—', e.raw, ROW_REASONS[e.reason]])),
   ].join('');
 };
 

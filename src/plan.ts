@@ -1,9 +1,10 @@
-import type { ParsedStocks } from './csv.ts';
+import type { WarehouseStocks } from './csv.ts';
 import type { SizeIndex } from './wb/catalog.ts';
 import type { BatchResult, StockItem } from './wb/stocks.ts';
 
 export type ItemProblemReason =
   | 'not_on_wb'
+  | 'unknown_warehouse'
   | 'size_has_invalid_line'
   | 'size_incomplete'
   | 'rejected_by_wb'
@@ -11,6 +12,8 @@ export type ItemProblemReason =
   | 'not_applied';
 
 export interface ItemProblem {
+  /** WB warehouse name (or the unknown label from the file). */
+  warehouse?: string;
   barcodes: string[];
   chrtId: number | null;
   reason: ItemProblemReason;
@@ -38,7 +41,7 @@ export interface ZeroingGuard {
  * Several barcodes of one size are summed (owner's decision); a size is skipped
  * when any of its barcodes is invalid or missing in the file, because the sum would be a guess.
  */
-export const buildStockPlan = (parsed: ParsedStocks, index: SizeIndex): StockPlan => {
+export const buildStockPlan = (parsed: WarehouseStocks, index: SizeIndex): StockPlan => {
   const problems: ItemProblem[] = [];
   const touchedSizes = new Set<number>();
 

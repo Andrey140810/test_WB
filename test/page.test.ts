@@ -18,9 +18,9 @@ const report: SyncReport = {
   finishedAt: '2026-12-06T09:58:04.500Z',
   dryRun: false,
   file: { path: 'data/stocks.csv', exists: true, modifiedAt: '2026-12-06T09:57:00.000Z' },
-  warehouse: { id: 843941, name: 'Основной склад' },
+  warehouses: [{ id: 843941, name: 'Основной склад' }],
   counts: { ...EMPTY_COUNTS, fileRows: 3038, sent: 3, applied: 2, problems: 1, rowErrors: 1 },
-  rowErrors: [{ line: 1221, raw: '2015757181290;<script>alert(1)</script>', barcode: '2015757181290', reason: 'invalid_amount' }],
+  rowErrors: [{ line: 1221, raw: '2015757181290;<script>alert(1)</script>', barcode: '2015757181290', warehouse: '', reason: 'invalid_amount' }],
   problems: [{ barcodes: ['2000000000001'], chrtId: 5, reason: 'rejected_by_wb', detail: 'NotFound: Not found' }],
 };
 
