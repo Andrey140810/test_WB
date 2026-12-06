@@ -41,6 +41,7 @@ npm start -- --once --confirm     # или CONFIRM=1 npm start -- --once
 ```bash
 npm run marking               # план: какому заданию какой код, у кого кода нет
 npm run marking -- --apply    # создать поставку, добавить задания, закрепить коды
+npm run marking -- --apply --include-without-code   # задания без кода тоже в поставку (решение владельца)
 ```
 
 Коды — `data/marking-codes.txt` (`MARKING_CODES_FILE`), по одному на строку; маркированные артикулы — `MARKED_ARTICLES` (по умолчанию `TS-0205,TS-0430`) плюс все задания, где WB требует `sgtin`. Код закрепляется только за заданием с тем же GTIN, каждый код — один раз (`status/marking.json`). Задание без подходящего кода не трогаем и показываем. Подробно — `docs/decisions.md`, п. 18–20.

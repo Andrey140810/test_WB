@@ -37,6 +37,8 @@ export interface Assignment {
 export interface MarkingState {
   supplyId: string | null;
   assignments: Assignment[];
+  /** Orders put into the supply without a code (owner prints the code himself). */
+  withoutCode?: number[];
 }
 
 /** One code per line. GS separators stay inside the code: a line is split only on CR/LF. */

@@ -18,7 +18,14 @@ const print = (line: string): void => {
 };
 
 const main = async (): Promise<number> => {
-  const { values: args } = parseArgs({ options: { apply: { type: 'boolean', default: false } } });
+  const { values: args } = parseArgs({
+    options: {
+      apply: { type: 'boolean', default: false },
+      // Owner (06.12): orders without a code go to the supply anyway, the code is printed and attached by the warehouse
+      'include-without-code': { type: 'boolean', default: false },
+    },
+  });
+  const includeWithoutCode = args['include-without-code'];
   const config = loadConfig();
   const logger = createFileLogger(config.logFile, { maxBytes: config.logMaxBytes, maxFiles: config.logMaxFiles, stdout: false });
   const http = createHttpClient({ token: config.wb.token, logger, maxRetries: config.maxRetries, requestIntervalMs: config.wb.requestIntervalMs, logFullRequestBody: true });
@@ -28,7 +35,7 @@ const main = async (): Promise<number> => {
   for (const p of problems) print(`! codes file line ${p.line}: ${p.reason}`);
   const state: MarkingState = await loadMarkingState(STATE_FILE);
   const used = new Set(state.assignments.map((a) => a.code));
-  const handled = new Set(state.assignments.map((a) => a.orderId));
+  const handled = new Set([...state.assignments.map((a) => a.orderId), ...(state.withoutCode ?? [])]);
 
   const newOrders = await orders.getNewOrders();
   const marked = newOrders.filter((o) => (o.requiredMeta.includes('sgtin') || MARKED_ARTICLES.has(o.article)) && !handled.has(o.id));
@@ -36,7 +43,9 @@ const main = async (): Promise<number> => {
 
   print(`codes: ${codes.length} (used before: ${used.size}); new orders: ${newOrders.length}; marked to handle: ${marked.length}`);
   for (const { order, code } of plan.matched) print(`  + order ${order.id} ${order.article} ${order.skus.join(',')} ← ${describeCode(code.code)}`);
-  for (const order of plan.withoutCode) print(`  - order ${order.id} ${order.article} ${order.skus.join(',')}: NO matching code, not touched`);
+  for (const order of plan.withoutCode) {
+    print(`  - order ${order.id} ${order.article} ${order.skus.join(',')}: NO matching code, ${includeWithoutCode ? 'goes to the supply WITHOUT a code' : 'not touched'}`);
+  }
   for (const code of plan.unusedCodes) print(`  · unused code GTIN ${code.gtin}: ${describeCode(code.code)}`);
   logger.info('marking.plan', {
     matched: plan.matched.map(({ order, code }) => ({ orderId: order.id, article: order.article, skus: order.skus, gtin: code.gtin })),
@@ -49,12 +58,13 @@ const main = async (): Promise<number> => {
     print(`dry run: nothing changed. Pending from earlier runs: ${pendingCodes.length}. Run with --apply to act.`);
     return 0;
   }
-  if (plan.matched.length === 0 && pendingCodes.length === 0) {
+  const supplyOnly = includeWithoutCode ? plan.withoutCode : [];
+  if (plan.matched.length === 0 && supplyOnly.length === 0 && pendingCodes.length === 0) {
     print('nothing to do');
     return plan.withoutCode.length === 0 ? 0 : 1;
   }
 
-  if (plan.matched.length > 0) {
+  if (plan.matched.length > 0 || supplyOnly.length > 0) {
     if (!state.supplyId) {
       state.supplyId = await orders.createSupply(`Маркированные ${[...MARKED_ARTICLES].join(', ')}`);
       print(`supply created: ${state.supplyId}`);
@@ -64,10 +74,12 @@ const main = async (): Promise<number> => {
     state.assignments.push(...fresh);
     await saveMarkingState(STATE_FILE, state);
 
-    await orders.addToSupply(state.supplyId, fresh.map((a) => a.orderId));
+    const orderIds = [...fresh.map((a) => a.orderId), ...supplyOnly.map((o) => o.id)];
+    await orders.addToSupply(state.supplyId, orderIds);
     for (const a of fresh) a.inSupply = true;
+    state.withoutCode = [...new Set([...(state.withoutCode ?? []), ...supplyOnly.map((o) => o.id)])];
     await saveMarkingState(STATE_FILE, state);
-    print(`orders added to supply ${state.supplyId}: ${fresh.map((a) => a.orderId).join(', ')}`);
+    print(`orders added to supply ${state.supplyId}: ${orderIds.join(', ')}`);
   }
 
   let failed = 0;
@@ -83,7 +95,7 @@ const main = async (): Promise<number> => {
     await saveMarkingState(STATE_FILE, state);
   }
   logger.info('marking.done', { supplyId: state.supplyId, assignments: state.assignments.map(({ code: _c, ...rest }) => rest), failed });
-  return failed === 0 && plan.withoutCode.length === 0 ? 0 : 1;
+  return failed === 0 && (includeWithoutCode || plan.withoutCode.length === 0) ? 0 : 1;
 };
 
 main().then(
